@@ -1,9 +1,10 @@
-import { ChevronRight, Clock, Heart, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Clock, Heart, RefreshCw, Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Footer } from "../components/Footer";
 import { LightboxModal } from "../components/LightboxModal";
 import { Navbar } from "../components/Navbar";
 import { getItems, getLikes, toggleLike } from "../lib/catalogue";
+import { getThumbnailUrl } from "../lib/image";
 import type { Category, Item, JewelleryAvailability } from "../types";
 
 interface CataloguePageProps {
@@ -47,7 +48,9 @@ function formatAvailabilityBadge(
 }
 
 export function CataloguePage({ category }: CataloguePageProps): JSX.Element {
-  const [items, setItems] = useState<Item[]>(() => getItems(category));
+  const [items, setItems] = useState<Item[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [likes, setLikes] = useState<string[]>(() => getLikes());
   const [search, setSearch] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -59,29 +62,46 @@ export function CataloguePage({ category }: CataloguePageProps): JSX.Element {
   const swipeStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
   const didSwipeRef = useRef(false);
 
+  const loadItems = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await getItems(category);
+      setItems(data);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "We couldn't load the catalogue right now. Please try again.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [category]);
+
   useEffect(() => {
-    setItems(getItems(category));
-    setLikes(getLikes());
     setSearch("");
     setSelectedTags([]);
     setImageIndexes({});
     setLightbox(null);
-  }, [category]);
+    setLikes(getLikes());
+    void loadItems();
+  }, [category, loadItems]);
 
   useEffect(() => {
     const syncLikes = () => setLikes(getLikes());
-    const syncItems = () => setItems(getItems(category));
+    const syncItems = () => {
+      void loadItems();
+    };
     window.addEventListener("dnyana:likes-updated", syncLikes);
     window.addEventListener("dnyana:items-updated", syncItems);
     window.addEventListener("storage", syncLikes);
-    window.addEventListener("storage", syncItems);
     return () => {
       window.removeEventListener("dnyana:likes-updated", syncLikes);
       window.removeEventListener("dnyana:items-updated", syncItems);
       window.removeEventListener("storage", syncLikes);
-      window.removeEventListener("storage", syncItems);
     };
-  }, [category]);
+  }, [loadItems]);
 
   const meta = CATEGORY_META[category];
 
@@ -240,10 +260,12 @@ export function CataloguePage({ category }: CataloguePageProps): JSX.Element {
               )}
             </div>
 
-            <span className="text-xs text-[#302126]/55">
-              {filteredItems.length}{" "}
-              {filteredItems.length === 1 ? "item" : "items"}
-            </span>
+            {!loading && !error && (
+              <span className="text-xs text-[#302126]/55">
+                {filteredItems.length}{" "}
+                {filteredItems.length === 1 ? "item" : "items"}
+              </span>
+            )}
           </div>
 
           {allTags.length > 0 && (
@@ -280,7 +302,53 @@ export function CataloguePage({ category }: CataloguePageProps): JSX.Element {
           )}
         </section>
 
-        {items.length === 0 ? (
+        {loading ? (
+          <section
+            aria-label={`Loading ${meta.title} items`}
+            className="mt-10 grid grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3"
+          >
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="flex animate-pulse flex-col border border-[#d6ad91]/40 bg-[#fff9f5]"
+              >
+                <div className="aspect-[4/5] bg-[#f5e9e4]" />
+                <div className="space-y-3 p-6">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="h-6 w-2/3 bg-[#f5e9e4]" />
+                    <div className="h-5 w-16 bg-[#f5e9e4]" />
+                  </div>
+                  <div className="h-3.5 w-full bg-[#f5e9e4]/80" />
+                  <div className="h-3.5 w-4/5 bg-[#f5e9e4]/80" />
+                  <div className="flex gap-2 pt-3">
+                    <div className="h-5 w-14 rounded-full bg-[#f5e9e4]" />
+                    <div className="h-5 w-16 rounded-full bg-[#f5e9e4]" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </section>
+        ) : error ? (
+          <div
+            role="alert"
+            className="my-16 border border-[#d6ad91]/60 bg-[#f5e9e4]/45 px-6 py-14 text-center"
+          >
+            <p className="font-heading text-3xl text-[#762f40]">
+              Unable to load {meta.title.toLowerCase()}
+            </p>
+            <p className="mx-auto mt-2 max-w-md text-sm text-[#302126]/65">
+              Something went wrong while fetching this collection. Please check your connection and try again.
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadItems()}
+              className="mt-6 inline-flex h-11 items-center gap-2 bg-[#762f40] px-6 text-[10px] font-medium uppercase tracking-[0.18em] text-[#fff9f5] transition-colors hover:bg-[#a85d70]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
+          </div>
+        ) : items.length === 0 ? (
           <div className="my-16 border border-[#d6ad91]/50 bg-[#f5e9e4]/40 px-6 py-16 text-center">
             <p className="font-heading text-3xl text-[#762f40]">
               No items in {meta.title} yet
@@ -317,7 +385,8 @@ export function CataloguePage({ category }: CataloguePageProps): JSX.Element {
                 item.images.length > 0
                   ? (imageIndexes[item.id] ?? 0) % item.images.length
                   : 0;
-              const currentImg = item.images[activeImgIndex] ?? "";
+              const fullImg = item.images[activeImgIndex] ?? "";
+              const thumbImg = fullImg ? getThumbnailUrl(fullImg) : "";
               const isLiked = likes.includes(item.id);
               const availabilityBadge =
                 item.category === "jewellery"
@@ -346,14 +415,16 @@ export function CataloguePage({ category }: CataloguePageProps): JSX.Element {
                       aria-label={`Open ${item.name} photos`}
                       className="block h-full w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#762f40]"
                     >
-                      {currentImg ? (
+                      {thumbImg ? (
                         <img
-                          src={currentImg}
+                          src={thumbImg}
                           alt={
                             item.images.length > 1
                               ? `${item.name} — photo ${activeImgIndex + 1} of ${item.images.length}`
                               : item.name
                           }
+                          width={600}
+                          height={750}
                           loading="lazy"
                           className="h-full w-full object-cover transition duration-700 group-hover:scale-[1.03]"
                         />

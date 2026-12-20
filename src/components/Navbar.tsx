@@ -1,7 +1,8 @@
 import { ArrowRight, Heart, Menu, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { getItems, getLikes, toggleLike } from "../lib/catalogue";
+import { getItems, getLikes, pruneLikes, toggleLike } from "../lib/catalogue";
+import { getThumbnailUrl } from "../lib/image";
 import type { Category, Item } from "../types";
 
 const desktopLinks = [
@@ -9,7 +10,6 @@ const desktopLinks = [
   { label: "Salon", to: "/salon" },
   { label: "Makeup", to: "/makeup" },
   { label: "Jewellery", to: "/jewellery" },
-  { label: "Admin", to: "/admin" },
 ];
 
 const menuLinks = [
@@ -29,26 +29,43 @@ export function Navbar(): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [likes, setLikes] = useState<string[]>(() => getLikes());
-  const [items, setItems] = useState<Item[]>(() => getItems());
+  const [items, setItems] = useState<Item[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
 
   const { pathname } = useLocation();
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const syncLikes = () => {
+  const loadActiveItemsAndPrune = useCallback(async () => {
+    try {
+      const fetched = await getItems();
+      setItems(fetched);
+      setItemsLoaded(true);
+      const validIds = new Set(fetched.map((item) => item.id));
+      const pruned = pruneLikes(validIds);
+      setLikes(pruned);
+    } catch {
       setLikes(getLikes());
-      setItems(getItems());
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadActiveItemsAndPrune();
+  }, [loadActiveItemsAndPrune, pathname]);
+
+  useEffect(() => {
+    const syncLikes = () => setLikes(getLikes());
+    const syncItems = () => {
+      void loadActiveItemsAndPrune();
     };
-    syncLikes();
     window.addEventListener("dnyana:likes-updated", syncLikes);
-    window.addEventListener("dnyana:items-updated", syncLikes);
+    window.addEventListener("dnyana:items-updated", syncItems);
     window.addEventListener("storage", syncLikes);
     return () => {
       window.removeEventListener("dnyana:likes-updated", syncLikes);
-      window.removeEventListener("dnyana:items-updated", syncLikes);
+      window.removeEventListener("dnyana:items-updated", syncItems);
       window.removeEventListener("storage", syncLikes);
     };
-  }, [pathname]);
+  }, [loadActiveItemsAndPrune]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -105,11 +122,12 @@ export function Navbar(): JSX.Element {
       .filter((item): item is Item => item !== undefined);
   }, [items, likes]);
 
+  const badgeCount = itemsLoaded ? likedItems.length : likes.length;
+
   function handleOpenLikedDrawer(): void {
-    setLikes(getLikes());
-    setItems(getItems());
     setMenuOpen(false);
     setDrawerOpen(true);
+    void loadActiveItemsAndPrune();
   }
 
   function handleRemoveLike(id: string): void {
@@ -164,7 +182,7 @@ export function Navbar(): JSX.Element {
               aria-label={
                 menuOpen
                   ? "Close menu"
-                  : `Open menu${likedItems.length > 0 ? ` (${likedItems.length} liked)` : ""}`
+                  : `Open menu${badgeCount > 0 ? ` (${badgeCount} liked)` : ""}`
               }
               className="relative inline-flex rounded-full p-2.5 text-[#302126] transition-colors hover:bg-[#f5e9e4]"
               onClick={() => setMenuOpen((open) => !open)}
@@ -174,12 +192,12 @@ export function Navbar(): JSX.Element {
               ) : (
                 <Menu className="h-5 w-5" strokeWidth={1.5} />
               )}
-              {likedItems.length > 0 && (
+              {badgeCount > 0 && (
                 <span
                   aria-hidden="true"
                   className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#762f40] px-1 text-[10px] font-semibold leading-none text-[#fff9f5]"
                 >
-                  {likedItems.length}
+                  {badgeCount}
                 </span>
               )}
             </button>
@@ -223,14 +241,14 @@ export function Navbar(): JSX.Element {
                   <span className="flex items-center gap-2.5 text-xs font-medium uppercase tracking-[0.14em] text-[#762f40]">
                     <Heart
                       className={`h-4 w-4 ${
-                        likedItems.length > 0 ? "fill-[#762f40]" : ""
+                        badgeCount > 0 ? "fill-[#762f40]" : ""
                       }`}
                       strokeWidth={1.6}
                     />
                     Liked items
                   </span>
                   <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#762f40] px-1.5 text-[10px] font-semibold text-[#fff9f5]">
-                    {likedItems.length}
+                    {badgeCount}
                   </span>
                 </button>
               </div>
@@ -273,7 +291,23 @@ export function Navbar(): JSX.Element {
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-6">
-              {likedItems.length === 0 ? (
+              {!itemsLoaded && likes.length > 0 ? (
+                <ul className="space-y-4">
+                  {likes.map((id) => (
+                    <li
+                      key={id}
+                      className="flex animate-pulse gap-4 border border-[#d6ad91]/40 bg-[#fff9f5] p-3.5"
+                    >
+                      <div className="h-24 w-20 shrink-0 bg-[#f5e9e4]" />
+                      <div className="flex-1 space-y-2 py-1">
+                        <div className="h-3 w-16 bg-[#f5e9e4]" />
+                        <div className="h-5 w-3/4 bg-[#f5e9e4]" />
+                        <div className="h-3 w-20 bg-[#f5e9e4]" />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : likedItems.length === 0 ? (
                 <div className="border border-[#d6ad91]/50 bg-[#f5e9e4]/45 px-5 py-10 text-center">
                   <Heart
                     className="mx-auto h-7 w-7 text-[#a85d70]"
@@ -314,7 +348,7 @@ export function Navbar(): JSX.Element {
                       >
                         {item.images[0] && (
                           <img
-                            src={item.images[0]}
+                            src={getThumbnailUrl(item.images[0])}
                             alt={item.name}
                             loading="lazy"
                             className="h-full w-full object-cover"

@@ -1,69 +1,84 @@
 import {
+  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   Check,
   Clock,
-  Eye,
-  EyeOff,
+  ExternalLink,
   GripVertical,
-  Lock,
   LogOut,
   Pencil,
   Plus,
+  RefreshCw,
   Tag,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Navigate, useNavigate } from "react-router-dom";
 import { AdminItemModal } from "../components/AdminItemModal";
-import { Footer } from "../components/Footer";
-import { Navbar } from "../components/Navbar";
-import { ADMIN_PASSWORD, ADMIN_SESSION_KEY } from "../config";
 import {
   addTag,
-  deleteItem,
+  archiveItem,
+  deleteItemPermanently,
   deleteTag,
-  getItems,
+  getAllItemsAdmin,
   getTags,
   renameTag,
   reorderItems,
+  restoreItem,
   saveItem,
-} from "../lib/catalogue";
+} from "../lib/catalogueAdmin";
+import { getThumbnailUrl } from "../lib/image";
+import { getAdminSupabase } from "../lib/supabase";
 import type { Category, Item } from "../types";
 
-type AdminTab = Category | "tags";
+type AdminTab = Category | "archived" | "tags";
 
 const TABS: Array<{ value: AdminTab; label: string }> = [
   { value: "salon", label: "Salon" },
   { value: "makeup", label: "Makeup" },
   { value: "jewellery", label: "Jewellery" },
+  { value: "archived", label: "Archived" },
   { value: "tags", label: "Tags" },
 ];
 
-export function AdminPage(): JSX.Element {
-  const [unlocked, setUnlocked] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem(ADMIN_SESSION_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [passwordInput, setPasswordInput] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+const CATEGORY_LABELS: Record<Category, string> = {
+  salon: "Salon",
+  makeup: "Makeup",
+  jewellery: "Jewellery",
+};
 
-  const [items, setItems] = useState<Item[]>(() => getItems());
-  const [tags, setTags] = useState<string[]>(() => getTags());
+const PUBLIC_SITE_URL = (import.meta.env.VITE_PUBLIC_SITE_URL ?? "").trim();
+
+export function AdminPage(): JSX.Element {
+  const navigate = useNavigate();
+  const [authChecked, setAuthChecked] = useState(false);
+  const [hasSession, setHasSession] = useState(false);
+
+  const [items, setItems] = useState<Item[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
+  const [loadingData, setLoadingData] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<AdminTab>("salon");
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<Item | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<Item | null>(null);
+  const [permanentDeleteTarget, setPermanentDeleteTarget] =
+    useState<Item | null>(null);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
 
   const [newTagInput, setNewTagInput] = useState("");
   const [tagError, setTagError] = useState<string | null>(null);
   const [editingTag, setEditingTag] = useState<string | null>(null);
   const [draftTagName, setDraftTagName] = useState("");
+  const [renameTagConfirm, setRenameTagConfirm] = useState<{
+    oldName: string;
+    newName: string;
+  } | null>(null);
   const [deleteTagTarget, setDeleteTagTarget] = useState<string | null>(null);
+  const [tagBusy, setTagBusy] = useState(false);
 
   const [statusBanner, setStatusBanner] = useState<{
     type: "success" | "error";
@@ -71,35 +86,85 @@ export function AdminPage(): JSX.Element {
   } | null>(null);
 
   useEffect(() => {
-    const syncAll = () => {
-      setItems(getItems());
-      setTags(getTags());
-    };
-    window.addEventListener("dnyana:items-updated", syncAll);
-    window.addEventListener("dnyana:tags-updated", syncAll);
-    window.addEventListener("storage", syncAll);
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    void getAdminSupabase()
+      .then(async (supabase) => {
+        const { data } = await supabase.auth.getSession();
+        if (!active) return;
+        setHasSession(Boolean(data.session));
+        setAuthChecked(true);
+
+        const { data: listener } = supabase.auth.onAuthStateChange(
+          (_event, session) => {
+            if (!active) return;
+            setHasSession(Boolean(session));
+            setAuthChecked(true);
+          },
+        );
+        unsubscribe = () => listener.subscription.unsubscribe();
+      })
+      .catch(() => {
+        if (!active) return;
+        setHasSession(false);
+        setAuthChecked(true);
+      });
+
     return () => {
-      window.removeEventListener("dnyana:items-updated", syncAll);
-      window.removeEventListener("dnyana:tags-updated", syncAll);
-      window.removeEventListener("storage", syncAll);
+      active = false;
+      unsubscribe?.();
     };
   }, []);
 
-  const itemsByCategory = useMemo(() => {
+  const loadAdminData = useCallback(async () => {
+    setLoadingData(true);
+    setLoadError(null);
+    try {
+      const [allItems, allTags] = await Promise.all([
+        getAllItemsAdmin(),
+        getTags(),
+      ]);
+      setItems(allItems);
+      setTags(allTags);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Failed to load admin data.",
+      );
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authChecked && hasSession) {
+      void loadAdminData();
+    }
+  }, [authChecked, hasSession, loadAdminData]);
+
+  const activeItemsByCategory = useMemo(() => {
     const grouped: Record<Category, Item[]> = {
       salon: [],
       makeup: [],
       jewellery: [],
     };
     for (const item of items) {
-      grouped[item.category].push(item);
+      if (!item.archived) {
+        grouped[item.category].push(item);
+      }
     }
     return grouped;
   }, [items]);
 
+  const archivedItems = useMemo(
+    () => items.filter((item) => item.archived),
+    [items],
+  );
+
   const tagUsageCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of items) {
+      if (item.archived) continue;
       for (const tag of item.tags) {
         const lower = tag.toLowerCase();
         counts.set(lower, (counts.get(lower) ?? 0) + 1);
@@ -112,87 +177,160 @@ export function AdminPage(): JSX.Element {
     const maxOrder = (list: Item[]) =>
       list.reduce((max, item) => Math.max(max, item.order), 0) + 1;
     return {
-      salon: maxOrder(itemsByCategory.salon),
-      makeup: maxOrder(itemsByCategory.makeup),
-      jewellery: maxOrder(itemsByCategory.jewellery),
+      salon: maxOrder(activeItemsByCategory.salon),
+      makeup: maxOrder(activeItemsByCategory.makeup),
+      jewellery: maxOrder(activeItemsByCategory.jewellery),
     };
-  }, [itemsByCategory]);
+  }, [activeItemsByCategory]);
 
-  function handleUnlock(event: React.FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    if (passwordInput === ADMIN_PASSWORD) {
-      try {
-        window.sessionStorage.setItem(ADMIN_SESSION_KEY, "1");
-      } catch {
-        // Ignore sessionStorage failures in restricted contexts.
-      }
-      setUnlocked(true);
-      setPasswordInput("");
-      setAuthError(null);
-    } else {
-      setAuthError("Incorrect password. Please try again.");
-    }
+  async function handleLogout(): Promise<void> {
+    const supabase = await getAdminSupabase();
+    await supabase.auth.signOut();
+    navigate("/login", { replace: true });
   }
 
-  function handleLock(): void {
-    try {
-      window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
-    } catch {
-      // Ignore sessionStorage failures.
-    }
-    setUnlocked(false);
-    setPasswordInput("");
-    setAuthError(null);
-  }
-
-  function handleSaveItem(nextItem: Item): void {
-    const updated = saveItem(nextItem);
-    setItems(updated);
-    setTags(getTags());
-    setActiveTab(nextItem.category);
+  async function handleSaveItem(nextItem: Item): Promise<void> {
+    const saved = await saveItem(nextItem);
+    const [freshItems, freshTags] = await Promise.all([
+      getAllItemsAdmin(),
+      getTags(),
+    ]);
+    setItems(freshItems);
+    setTags(freshTags);
+    setActiveTab(saved.archived ? "archived" : saved.category);
     setEditingItem(null);
     setIsAddModalOpen(false);
     setStatusBanner({
       type: "success",
-      text: `Saved "${nextItem.name}".`,
+      text: `Saved "${saved.name}".`,
     });
   }
 
-  function handleConfirmDelete(): void {
-    if (!deleteTarget) return;
-    const updated = deleteItem(deleteTarget.id);
-    setItems(updated);
-    setStatusBanner({
-      type: "success",
-      text: `Deleted "${deleteTarget.name}".`,
-    });
-    setDeleteTarget(null);
+  async function handleConfirmArchive(): Promise<void> {
+    if (!archiveTarget) return;
+    setBusyActionId(archiveTarget.id);
+    try {
+      await archiveItem(archiveTarget.id);
+      setItems((prev) =>
+        prev.map((entry) =>
+          entry.id === archiveTarget.id ? { ...entry, archived: true } : entry,
+        ),
+      );
+      setStatusBanner({
+        type: "success",
+        text: `Moved "${archiveTarget.name}" to Archived.`,
+      });
+      setArchiveTarget(null);
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not archive item.",
+      });
+    } finally {
+      setBusyActionId(null);
+    }
   }
 
-  function moveCategoryItem(
+  async function handleRestoreItem(item: Item): Promise<void> {
+    setBusyActionId(item.id);
+    try {
+      await restoreItem(item.id);
+      setItems((prev) =>
+        prev.map((entry) =>
+          entry.id === item.id ? { ...entry, archived: false } : entry,
+        ),
+      );
+      setStatusBanner({
+        type: "success",
+        text: `Restored "${item.name}" to ${CATEGORY_LABELS[item.category]}.`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not restore item.",
+      });
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleConfirmPermanentDelete(): Promise<void> {
+    if (!permanentDeleteTarget) return;
+    setBusyActionId(permanentDeleteTarget.id);
+    try {
+      await deleteItemPermanently(permanentDeleteTarget);
+      setItems((prev) =>
+        prev.filter((entry) => entry.id !== permanentDeleteTarget.id),
+      );
+      setStatusBanner({
+        type: "success",
+        text: `Permanently deleted "${permanentDeleteTarget.name}".`,
+      });
+      setPermanentDeleteTarget(null);
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not permanently delete item.",
+      });
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function moveCategoryItem(
     category: Category,
     fromIndex: number,
     toIndex: number,
-  ): void {
-    const list = itemsByCategory[category];
+  ): Promise<void> {
+    const list = activeItemsByCategory[category];
     if (toIndex < 0 || toIndex >= list.length || fromIndex === toIndex) {
       return;
     }
+
     const reordered = [...list];
     const [moved] = reordered.splice(fromIndex, 1);
     reordered.splice(toIndex, 0, moved);
-    const updated = reorderItems(
-      reordered.map((entry) => entry.id),
-      category,
+    const orderedIds = reordered.map((entry) => entry.id);
+
+    const orderById = new Map<string, number>();
+    orderedIds.forEach((id, idx) => orderById.set(id, idx + 1));
+
+    const previousItems = items;
+    setItems((prev) =>
+      [...prev]
+        .map((entry) => {
+          const nextOrder = orderById.get(entry.id);
+          return nextOrder !== undefined
+            ? { ...entry, order: nextOrder }
+            : entry;
+        })
+        .sort(
+          (a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt),
+        ),
     );
-    setItems(updated);
+
+    try {
+      await reorderItems(orderedIds);
+    } catch (err) {
+      setItems(previousItems);
+      setStatusBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not reorder items.",
+      });
+    }
   }
 
-  function handleAddTagSubmit(event: React.FormEvent<HTMLFormElement>): void {
+  async function handleAddTagSubmit(
+    event: React.FormEvent<HTMLFormElement>,
+  ): Promise<void> {
     event.preventDefault();
     setTagError(null);
+    setTagBusy(true);
     try {
-      const nextTags = addTag(newTagInput);
+      const nextTags = await addTag(newTagInput);
       setTags(nextTags);
       setStatusBanner({
         type: "success",
@@ -201,146 +339,166 @@ export function AdminPage(): JSX.Element {
       setNewTagInput("");
     } catch (err) {
       setTagError(err instanceof Error ? err.message : "Could not add tag.");
+    } finally {
+      setTagBusy(false);
     }
   }
 
-  function handleRenameTagSubmit(oldTag: string): void {
+  function requestRenameTagConfirm(oldTag: string): void {
     setTagError(null);
     const trimmed = draftTagName.trim();
-    if (!trimmed || trimmed === oldTag) {
+    if (!trimmed) {
+      setTagError("Tag name cannot be empty.");
+      return;
+    }
+    if (trimmed === oldTag) {
       setEditingTag(null);
       return;
     }
+    const conflict = tags.find(
+      (tag) =>
+        tag.toLowerCase() === trimmed.toLowerCase() &&
+        tag.toLowerCase() !== oldTag.toLowerCase(),
+    );
+    if (conflict) {
+      setTagError(`Tag "${conflict}" already exists.`);
+      return;
+    }
+    setRenameTagConfirm({ oldName: oldTag, newName: trimmed });
+  }
+
+  async function handleConfirmRenameTag(): Promise<void> {
+    if (!renameTagConfirm) return;
+    setTagBusy(true);
+    setTagError(null);
     try {
-      const result = renameTag(oldTag, trimmed);
-      setItems(result.items);
-      setTags(result.tags);
+      await renameTag(renameTagConfirm.oldName, renameTagConfirm.newName);
+      const [freshItems, freshTags] = await Promise.all([
+        getAllItemsAdmin(),
+        getTags(),
+      ]);
+      setItems(freshItems);
+      setTags(freshTags);
       setEditingTag(null);
       setStatusBanner({
         type: "success",
-        text: `Renamed tag "${oldTag}" to "${trimmed}".`,
+        text: `Renamed tag "${renameTagConfirm.oldName}" to "${renameTagConfirm.newName}".`,
       });
+      setRenameTagConfirm(null);
     } catch (err) {
       setTagError(err instanceof Error ? err.message : "Could not rename tag.");
+      setRenameTagConfirm(null);
+    } finally {
+      setTagBusy(false);
     }
   }
 
-  function handleConfirmDeleteTag(): void {
+  async function handleConfirmDeleteTag(): Promise<void> {
     if (!deleteTagTarget) return;
-    const result = deleteTag(deleteTagTarget);
-    setItems(result.items);
-    setTags(result.tags);
-    setStatusBanner({
-      type: "success",
-      text: `Deleted tag "${deleteTagTarget}".`,
-    });
-    setDeleteTagTarget(null);
+    setTagBusy(true);
+    setTagError(null);
+    try {
+      await deleteTag(deleteTagTarget);
+      const [freshItems, freshTags] = await Promise.all([
+        getAllItemsAdmin(),
+        getTags(),
+      ]);
+      setItems(freshItems);
+      setTags(freshTags);
+      setStatusBanner({
+        type: "success",
+        text: `Deleted tag "${deleteTagTarget}".`,
+      });
+      setDeleteTagTarget(null);
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not delete tag.",
+      });
+    } finally {
+      setTagBusy(false);
+    }
   }
 
-  if (!unlocked) {
+  if (!authChecked) {
     return (
       <div className="flex min-h-screen flex-col bg-[#fff9f5] text-[#302126]">
-        <Navbar />
-        <main className="mx-auto flex w-full max-w-[1280px] flex-1 items-center justify-center px-6 py-16 lg:px-10">
-          <div className="w-full max-w-md border border-[#d6ad91]/60 bg-[#fff9f5] p-8 shadow-sm sm:p-10">
-            <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[#d6ad91] text-[#762f40]">
-              <Lock className="h-5 w-5" strokeWidth={1.5} />
-            </div>
-            <p className="mt-5 text-[10px] font-medium uppercase tracking-[0.24em] text-[#a85d70]">
-              Studio Management
-            </p>
-            <h1 className="mt-2 font-heading text-4xl text-[#762f40]">
-              Catalogue Admin
-            </h1>
-            <p className="mt-2 text-xs leading-6 text-[#302126]/65">
-              Enter the studio password to manage items, images, and tags. Note: this gate is client-side only for editorial convenience and is not a secure backend lock.
-            </p>
-
-            <form onSubmit={handleUnlock} className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="admin-password"
-                  className="mb-1.5 block text-[10px] font-medium uppercase tracking-[0.18em] text-[#302126]/70"
-                >
-                  Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="admin-password"
-                    type={showPassword ? "text" : "password"}
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    autoFocus
-                    required
-                    placeholder="Enter password"
-                    className="h-11 w-full border border-[#d6ad91]/70 bg-[#fff9f5] pl-3.5 pr-10 text-sm text-[#302126] focus:border-[#762f40]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[#302126]/55 hover:bg-[#f5e9e4] hover:text-[#762f40]"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {authError && (
-                <p role="alert" className="text-xs text-red-700">
-                  {authError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="h-11 w-full bg-[#762f40] text-[10px] font-medium uppercase tracking-[0.18em] text-[#fff9f5] transition-colors hover:bg-[#a85d70]"
-              >
-                Unlock Admin
-              </button>
-            </form>
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-6 py-12 lg:px-10">
+          <div className="animate-pulse space-y-6">
+            <div className="h-10 w-64 bg-[#f5e9e4]" />
+            <div className="h-12 w-full bg-[#f5e9e4]" />
+            <div className="h-32 w-full bg-[#f5e9e4]" />
           </div>
         </main>
-        <Footer />
       </div>
     );
   }
 
+  if (!hasSession) {
+    return <Navigate to="/login" replace />;
+  }
+
   const activeCategory: Category | null =
-    activeTab === "tags" ? null : activeTab;
-  const activeItems = activeCategory ? itemsByCategory[activeCategory] : [];
+    activeTab === "salon" ||
+    activeTab === "makeup" ||
+    activeTab === "jewellery"
+      ? activeTab
+      : null;
+  const activeCategoryItems = activeCategory
+    ? activeItemsByCategory[activeCategory]
+    : [];
 
   return (
     <div className="flex min-h-screen flex-col bg-[#fff9f5] text-[#302126]">
-      <Navbar />
-
-      <main className="mx-auto w-full max-w-[1280px] flex-1 px-6 py-10 sm:py-14 lg:px-10">
-        <header className="flex flex-col gap-6 border-b border-[#d6ad91]/40 pb-8 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.25em] text-[#a85d70]">
-              Studio Management
-            </p>
-            <h1 className="mt-2 font-heading text-4xl text-[#762f40] sm:text-5xl">
-              Catalogue Admin
-            </h1>
-            <p className="mt-2 text-xs text-[#302126]/65">
-              Changes save directly to local storage and update the public catalogue immediately.
-            </p>
+      <header className="border-b border-[#d6ad91]/40 bg-[#fff9f5]/95">
+        <div className="mx-auto flex h-20 max-w-[1280px] items-center justify-between px-6 lg:px-10">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full border border-[#d6ad91] font-heading text-xl italic text-[#762f40]">
+              D
+            </span>
+            <span className="text-[11px] font-medium uppercase leading-[1.15] tracking-[0.18em] text-[#302126]">
+              Dnyana&apos;s
+              <br />
+              Admin
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleLock}
-            className="inline-flex h-10 w-fit items-center gap-1.5 border border-[#d6ad91]/60 px-4 text-[10px] font-medium uppercase tracking-[0.15em] text-[#302126]/75 transition-colors hover:border-[#762f40] hover:text-[#762f40]"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Lock
-          </button>
-        </header>
+          <div className="flex items-center gap-3">
+            {PUBLIC_SITE_URL && (
+              <a
+                href={PUBLIC_SITE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-10 items-center gap-1.5 border border-[#d6ad91] px-4 text-[10px] font-medium uppercase tracking-[0.15em] text-[#762f40] transition-colors hover:bg-[#f5e9e4]"
+              >
+                View live site
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex h-10 items-center gap-1.5 border border-[#d6ad91]/60 px-4 text-[10px] font-medium uppercase tracking-[0.15em] text-[#302126]/75 transition-colors hover:border-[#762f40] hover:text-[#762f40]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Logout
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-[1280px] flex-1 px-6 py-10 sm:py-12 lg:px-10">
+        <div className="border-b border-[#d6ad91]/40 pb-6">
+          <p className="text-[10px] font-medium uppercase tracking-[0.25em] text-[#a85d70]">
+            Studio Management
+          </p>
+          <h1 className="mt-2 font-heading text-4xl text-[#762f40] sm:text-5xl">
+            Catalogue Admin
+          </h1>
+          <p className="mt-2 text-xs text-[#302126]/65">
+            Changes save directly to Supabase and update the public catalogue immediately.
+          </p>
+        </div>
 
         {statusBanner && (
           <div
@@ -373,7 +531,10 @@ export function AdminPage(): JSX.Element {
               const count =
                 tab.value === "tags"
                   ? tags.length
-                  : itemsByCategory[tab.value].length;
+                  : tab.value === "archived"
+                    ? archivedItems.length
+                    : activeItemsByCategory[tab.value].length;
+
               return (
                 <button
                   key={tab.value}
@@ -406,7 +567,7 @@ export function AdminPage(): JSX.Element {
             })}
           </div>
 
-          {activeTab !== "tags" && (
+          {activeCategory && (
             <button
               type="button"
               onClick={() => {
@@ -421,11 +582,44 @@ export function AdminPage(): JSX.Element {
           )}
         </div>
 
-        {activeTab === "tags" ? (
+        {loadingData ? (
+          <div className="mt-6 space-y-3">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="flex animate-pulse items-center gap-4 border border-[#d6ad91]/40 bg-[#fff9f5] p-4"
+              >
+                <div className="h-20 w-16 shrink-0 bg-[#f5e9e4]" />
+                <div className="flex-1 space-y-2.5">
+                  <div className="h-5 w-48 bg-[#f5e9e4]" />
+                  <div className="h-3.5 w-32 bg-[#f5e9e4]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : loadError ? (
+          <div
+            role="alert"
+            className="my-10 border border-[#d6ad91]/60 bg-[#f5e9e4]/45 px-6 py-12 text-center"
+          >
+            <p className="font-heading text-3xl text-[#762f40]">
+              Unable to load catalogue data
+            </p>
+            <p className="mt-2 text-xs text-[#302126]/65">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void loadAdminData()}
+              className="mt-5 inline-flex h-10 items-center gap-2 bg-[#762f40] px-6 text-[10px] font-medium uppercase tracking-[0.18em] text-[#fff9f5] hover:bg-[#a85d70]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
+          </div>
+        ) : activeTab === "tags" ? (
           <section aria-label="Manage tags" className="mt-6 space-y-6">
             <div>
               <p className="text-xs leading-6 text-[#302126]/65">
-                Add standalone tags, rename tags across all items, or delete tags globally. Tag names are unique regardless of capitalisation.
+                Manage tags in the database. Renaming or deleting updates all items globally.
               </p>
 
               <form
@@ -445,7 +639,8 @@ export function AdminPage(): JSX.Element {
                 />
                 <button
                   type="submit"
-                  className="inline-flex h-11 items-center justify-center gap-2 bg-[#762f40] px-6 text-[10px] font-medium uppercase tracking-[0.18em] text-[#fff9f5] transition-colors hover:bg-[#a85d70]"
+                  disabled={tagBusy}
+                  className="inline-flex h-11 items-center justify-center gap-2 bg-[#762f40] px-6 text-[10px] font-medium uppercase tracking-[0.18em] text-[#fff9f5] transition-colors hover:bg-[#a85d70] disabled:opacity-50"
                 >
                   <Plus className="h-4 w-4" />
                   Add
@@ -487,7 +682,7 @@ export function AdminPage(): JSX.Element {
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
-                            handleRenameTagSubmit(tag);
+                            requestRenameTagConfirm(tag);
                           }}
                           className="flex flex-1 flex-wrap items-center gap-2"
                         >
@@ -504,7 +699,8 @@ export function AdminPage(): JSX.Element {
                           />
                           <button
                             type="submit"
-                            className="inline-flex h-10 items-center gap-1.5 bg-[#762f40] px-4 text-[10px] font-medium uppercase tracking-[0.14em] text-[#fff9f5] hover:bg-[#a85d70]"
+                            disabled={tagBusy}
+                            className="inline-flex h-10 items-center gap-1.5 bg-[#762f40] px-4 text-[10px] font-medium uppercase tracking-[0.14em] text-[#fff9f5] hover:bg-[#a85d70] disabled:opacity-50"
                           >
                             <Check className="h-3.5 w-3.5" /> Save
                           </button>
@@ -526,7 +722,7 @@ export function AdminPage(): JSX.Element {
                               {tag}
                             </span>
                             <span className="text-xs text-[#302126]/55">
-                              {count} {count === 1 ? "item" : "items"}
+                              {count} {count === 1 ? "active item" : "active items"}
                             </span>
                           </div>
 
@@ -560,13 +756,100 @@ export function AdminPage(): JSX.Element {
               </ul>
             )}
           </section>
+        ) : activeTab === "archived" ? (
+          <section aria-label="Archived items" className="mt-6">
+            <p className="text-xs text-[#302126]/55">
+              Archived items are hidden from the public catalogue. Restore them to make them visible again, or delete permanently.
+            </p>
+
+            {archivedItems.length === 0 ? (
+              <div className="mt-6 border border-[#d6ad91]/50 bg-[#f5e9e4]/40 px-6 py-14 text-center">
+                <p className="font-heading text-3xl text-[#762f40]">
+                  No archived items
+                </p>
+                <p className="mt-2 text-xs text-[#302126]/65">
+                  Items you delete from Salon, Makeup, or Jewellery appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {archivedItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-col gap-4 border border-[#d6ad91]/50 bg-[#fff9f5] p-4 md:flex-row md:items-center md:justify-between"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-3.5 sm:items-center">
+                      <div className="h-20 w-16 shrink-0 overflow-hidden bg-[#f5e9e4]">
+                        {item.images[0] && (
+                          <img
+                            src={getThumbnailUrl(item.images[0])}
+                            alt={item.name}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-[#a85d70]">
+                          {CATEGORY_LABELS[item.category]}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                          <h2 className="font-heading text-2xl text-[#762f40]">
+                            {item.name}
+                          </h2>
+                          <span className="text-sm font-semibold tabular-nums text-[#302126]">
+                            ₹{item.price.toLocaleString("en-IN")}
+                          </span>
+                        </div>
+
+                        {item.tags.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {item.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-full bg-[#f5e9e4] px-2.5 py-0.5 text-[10px] font-medium capitalize text-[#302126]/75"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[#d6ad91]/25 pt-3 md:border-t-0 md:pt-0">
+                      <button
+                        type="button"
+                        disabled={busyActionId === item.id}
+                        onClick={() => void handleRestoreItem(item)}
+                        className="inline-flex h-9 items-center gap-1.5 border border-[#d6ad91] px-3.5 text-[10px] font-medium uppercase tracking-[0.14em] text-[#762f40] transition-colors hover:bg-[#f5e9e4] disabled:opacity-50"
+                      >
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyActionId === item.id}
+                        onClick={() => setPermanentDeleteTarget(item)}
+                        className="inline-flex h-9 items-center gap-1.5 border border-red-200 px-3.5 text-[10px] font-medium uppercase tracking-[0.14em] text-red-700 transition-colors hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete permanently
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         ) : (
           <>
             <p className="mt-4 text-xs text-[#302126]/55">
               Drag rows or use the up/down arrows to set the display order on the public {activeCategory} page.
             </p>
 
-            {activeItems.length === 0 ? (
+            {activeCategoryItems.length === 0 ? (
               <div className="mt-6 border border-[#d6ad91]/50 bg-[#f5e9e4]/40 px-6 py-14 text-center">
                 <p className="font-heading text-3xl text-[#762f40]">
                   No items in {activeCategory} yet
@@ -584,7 +867,7 @@ export function AdminPage(): JSX.Element {
               </div>
             ) : (
               <div className="mt-4 space-y-3">
-                {activeItems.map((item, idx) => (
+                {activeCategoryItems.map((item, idx) => (
                   <div
                     key={item.id}
                     draggable
@@ -598,11 +881,11 @@ export function AdminPage(): JSX.Element {
                       ) {
                         return;
                       }
-                      const fromIdx = activeItems.findIndex(
+                      const fromIdx = activeCategoryItems.findIndex(
                         (x) => x.id === draggedId,
                       );
                       if (fromIdx >= 0) {
-                        moveCategoryItem(activeCategory, fromIdx, idx);
+                        void moveCategoryItem(activeCategory, fromIdx, idx);
                       }
                       setDraggedId(null);
                     }}
@@ -626,7 +909,7 @@ export function AdminPage(): JSX.Element {
                           type="button"
                           onClick={() =>
                             activeCategory &&
-                            moveCategoryItem(activeCategory, idx, idx - 1)
+                            void moveCategoryItem(activeCategory, idx, idx - 1)
                           }
                           disabled={idx === 0}
                           aria-label={`Move ${item.name} up`}
@@ -638,9 +921,9 @@ export function AdminPage(): JSX.Element {
                           type="button"
                           onClick={() =>
                             activeCategory &&
-                            moveCategoryItem(activeCategory, idx, idx + 1)
+                            void moveCategoryItem(activeCategory, idx, idx + 1)
                           }
-                          disabled={idx === activeItems.length - 1}
+                          disabled={idx === activeCategoryItems.length - 1}
                           aria-label={`Move ${item.name} down`}
                           className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[#302126]/65 hover:bg-[#f5e9e4] disabled:opacity-25"
                         >
@@ -651,7 +934,7 @@ export function AdminPage(): JSX.Element {
                       <div className="h-20 w-16 shrink-0 overflow-hidden bg-[#f5e9e4]">
                         {item.images[0] && (
                           <img
-                            src={item.images[0]}
+                            src={getThumbnailUrl(item.images[0])}
                             alt={item.name}
                             loading="lazy"
                             className="h-full w-full object-cover"
@@ -720,7 +1003,7 @@ export function AdminPage(): JSX.Element {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setDeleteTarget(item)}
+                        onClick={() => setArchiveTarget(item)}
                         className="inline-flex h-9 items-center gap-1.5 border border-red-200 px-3.5 text-[10px] font-medium uppercase tracking-[0.14em] text-red-700 transition-colors hover:bg-red-50"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -734,8 +1017,6 @@ export function AdminPage(): JSX.Element {
           </>
         )}
       </main>
-
-      <Footer />
 
       {isAddModalOpen && (
         <AdminItemModal
@@ -751,42 +1032,132 @@ export function AdminPage(): JSX.Element {
         />
       )}
 
-      {deleteTarget && (
+      {archiveTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             aria-hidden="true"
-            onClick={() => setDeleteTarget(null)}
+            onClick={() => setArchiveTarget(null)}
             className="fixed inset-0 bg-[#302126]/50 backdrop-blur-[2px]"
           />
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Confirm item deletion"
+            aria-label="Confirm item archive"
             className="relative z-10 w-full max-w-md border border-[#d6ad91]/60 bg-[#fff9f5] p-6 shadow-2xl"
           >
             <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-[#a85d70]">
               Confirm deletion
             </p>
             <h2 className="mt-2 font-heading text-3xl text-[#762f40]">
-              Delete &ldquo;{deleteTarget.name}&rdquo;?
+              Archive &ldquo;{archiveTarget.name}&rdquo;?
             </h2>
             <p className="mt-2 text-xs leading-6 text-[#302126]/70">
-              This removes the item from your catalogue storage immediately.
+              This hides the item from the public catalogue and moves it to the Archived tab, where you can restore or permanently delete it later.
             </p>
             <div className="mt-6 flex justify-end gap-3">
               <button
                 type="button"
-                onClick={() => setDeleteTarget(null)}
+                onClick={() => setArchiveTarget(null)}
                 className="h-10 border border-[#d6ad91] px-4 text-[10px] font-medium uppercase tracking-[0.15em] text-[#302126] hover:bg-[#f5e9e4]"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={handleConfirmDelete}
-                className="h-10 bg-red-700 px-5 text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-red-800"
+                disabled={busyActionId === archiveTarget.id}
+                onClick={() => void handleConfirmArchive()}
+                className="h-10 bg-red-700 px-5 text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-red-800 disabled:opacity-50"
               >
-                Delete item
+                {busyActionId === archiveTarget.id ? "Archiving..." : "Delete item"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {permanentDeleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            aria-hidden="true"
+            onClick={() => setPermanentDeleteTarget(null)}
+            className="fixed inset-0 bg-[#302126]/50 backdrop-blur-[2px]"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm permanent deletion"
+            className="relative z-10 w-full max-w-md border border-[#d6ad91]/60 bg-[#fff9f5] p-6 shadow-2xl"
+          >
+            <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-red-700">
+              Permanent deletion
+            </p>
+            <h2 className="mt-2 font-heading text-3xl text-[#762f40]">
+              Delete &ldquo;{permanentDeleteTarget.name}&rdquo; permanently?
+            </h2>
+            <p className="mt-2 text-xs leading-6 text-[#302126]/70">
+              This permanently removes the item and its uploaded images from Supabase. This action cannot be undone.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPermanentDeleteTarget(null)}
+                className="h-10 border border-[#d6ad91] px-4 text-[10px] font-medium uppercase tracking-[0.15em] text-[#302126] hover:bg-[#f5e9e4]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyActionId === permanentDeleteTarget.id}
+                onClick={() => void handleConfirmPermanentDelete()}
+                className="h-10 bg-red-700 px-5 text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-red-800 disabled:opacity-50"
+              >
+                {busyActionId === permanentDeleteTarget.id
+                  ? "Deleting..."
+                  : "Delete permanently"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renameTagConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            aria-hidden="true"
+            onClick={() => setRenameTagConfirm(null)}
+            className="fixed inset-0 bg-[#302126]/50 backdrop-blur-[2px]"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm tag rename"
+            className="relative z-10 w-full max-w-md border border-[#d6ad91]/60 bg-[#fff9f5] p-6 shadow-2xl"
+          >
+            <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-[#a85d70]">
+              Confirm tag rename
+            </p>
+            <h2 className="mt-2 font-heading text-3xl text-[#762f40]">
+              Rename &ldquo;{renameTagConfirm.oldName}&rdquo; to &ldquo;
+              {renameTagConfirm.newName}&rdquo;?
+            </h2>
+            <p className="mt-2 text-xs leading-6 text-[#302126]/70">
+              This updates the tag name across all catalogue items in Supabase.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setRenameTagConfirm(null)}
+                className="h-10 border border-[#d6ad91] px-4 text-[10px] font-medium uppercase tracking-[0.15em] text-[#302126] hover:bg-[#f5e9e4]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={tagBusy}
+                onClick={() => void handleConfirmRenameTag()}
+                className="h-10 bg-[#762f40] px-5 text-[10px] font-medium uppercase tracking-[0.15em] text-[#fff9f5] hover:bg-[#a85d70] disabled:opacity-50"
+              >
+                {tagBusy ? "Renaming..." : "Confirm rename"}
               </button>
             </div>
           </div>
@@ -825,10 +1196,11 @@ export function AdminPage(): JSX.Element {
               </button>
               <button
                 type="button"
-                onClick={handleConfirmDeleteTag}
-                className="h-10 bg-red-700 px-5 text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-red-800"
+                disabled={tagBusy}
+                onClick={() => void handleConfirmDeleteTag()}
+                className="h-10 bg-red-700 px-5 text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-red-800 disabled:opacity-50"
               >
-                Delete tag
+                {tagBusy ? "Deleting..." : "Delete tag"}
               </button>
             </div>
           </div>

@@ -14,6 +14,7 @@ export interface Item {
   durationMins?: number;
   /** Jewellery items only. */
   availability?: JewelleryAvailability[];
+  archived?: boolean;
   createdAt: string;
   order: number;
 }

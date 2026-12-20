@@ -15,6 +15,7 @@ lerna-debug.log*
 # Dependencies & Build
 node_modules
 dist
+dist-admin
 dist-ssr
 *.local
 

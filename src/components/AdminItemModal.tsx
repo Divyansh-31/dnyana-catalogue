@@ -8,8 +8,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { compressImageFileToJpegDataUrl } from "../lib/image";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  deleteCatalogueImages,
+  uploadCatalogueImage,
+} from "../lib/catalogueAdmin";
+import { getThumbnailUrl } from "../lib/image";
 import type { Category, Item, JewelleryAvailability } from "../types";
 
 interface AdminItemModalProps {
@@ -17,7 +21,7 @@ interface AdminItemModalProps {
   defaultCategory: Category;
   nextOrderByCategory: Record<Category, number>;
   existingTags: string[];
-  onSave: (item: Item) => void;
+  onSave: (item: Item) => Promise<void>;
   onClose: () => void;
 }
 
@@ -26,16 +30,6 @@ const CATEGORIES: Array<{ value: Category; label: string }> = [
   { value: "makeup", label: "Makeup" },
   { value: "jewellery", label: "Jewellery" },
 ];
-
-function createItemId(category: Category, name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
-  const suffix = Date.now().toString(36);
-  return `${category}-${slug || "item"}-${suffix}`;
-}
 
 export function AdminItemModal({
   initialItem,
@@ -46,6 +40,9 @@ export function AdminItemModal({
   onClose,
 }: AdminItemModalProps): JSX.Element {
   const isEditing = initialItem !== null;
+  const itemIdRef = useRef<string>(initialItem?.id ?? crypto.randomUUID());
+  const sessionUploadsRef = useRef<Set<string>>(new Set());
+  const removedExistingRef = useRef<Set<string>>(new Set());
 
   const [category, setCategory] = useState<Category>(
     initialItem?.category ?? defaultCategory,
@@ -56,7 +53,9 @@ export function AdminItemModal({
     initialItem ? String(initialItem.price) : "",
   );
   const [durationMins, setDurationMins] = useState(
-    initialItem?.durationMins !== undefined ? String(initialItem.durationMins) : "60",
+    initialItem?.durationMins !== undefined
+      ? String(initialItem.durationMins)
+      : "60",
   );
   const [availability, setAvailability] = useState<JewelleryAvailability[]>(
     initialItem?.availability ?? ["buy"],
@@ -66,21 +65,34 @@ export function AdminItemModal({
   const [images, setImages] = useState<string[]>(initialItem?.images ?? []);
   const [imageUrlInput, setImageUrlInput] = useState("");
   const [isProcessingImages, setIsProcessingImages] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const handleCancel = useCallback(() => {
+    const unsavedUploads = Array.from(sessionUploadsRef.current);
+    if (unsavedUploads.length > 0) {
+      void deleteCatalogueImages(unsavedUploads).catch(() => {
+        // Best-effort cleanup of abandoned uploads.
+      });
+    }
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !isSaving && !isProcessingImages) {
+        handleCancel();
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [onClose]);
+  }, [handleCancel, isProcessingImages, isSaving]);
 
   const tagSuggestions = useMemo(() => {
     const query = tagInput.trim().toLowerCase();
@@ -143,13 +155,16 @@ export function AdminItemModal({
 
     try {
       const files = Array.from(fileList);
-      const dataUrls = await Promise.all(
-        files.map((file) => compressImageFileToJpegDataUrl(file)),
-      );
-      setImages((prev) => [...prev, ...dataUrls]);
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const publicUrl = await uploadCatalogueImage(itemIdRef.current, file);
+        sessionUploadsRef.current.add(publicUrl);
+        uploadedUrls.push(publicUrl);
+      }
+      setImages((prev) => [...prev, ...uploadedUrls]);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to process uploaded image.",
+        err instanceof Error ? err.message : "Failed to upload image.",
       );
     } finally {
       setIsProcessingImages(false);
@@ -173,11 +188,25 @@ export function AdminItemModal({
     });
   }
 
-  function removeImage(indexToRemove: number): void {
+  function handleRemoveImage(indexToRemove: number): void {
+    const targetUrl = images[indexToRemove];
+    if (!targetUrl) return;
+
     setImages((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+
+    if (sessionUploadsRef.current.has(targetUrl)) {
+      sessionUploadsRef.current.delete(targetUrl);
+      void deleteCatalogueImages([targetUrl]).catch(() => {
+        // Best-effort cleanup of uncommitted upload.
+      });
+    } else {
+      removedExistingRef.current.add(targetUrl);
+    }
   }
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
+  async function handleSubmit(
+    event: React.FormEvent<HTMLFormElement>,
+  ): Promise<void> {
     event.preventDefault();
     setError(null);
 
@@ -201,7 +230,8 @@ export function AdminItemModal({
     const pendingTag = tagInput.trim();
     const pendingLower = pendingTag.toLowerCase();
     const canonicalPending =
-      existingTags.find((tag) => tag.toLowerCase() === pendingLower) ?? pendingTag;
+      existingTags.find((tag) => tag.toLowerCase() === pendingLower) ??
+      pendingTag;
     const finalTags =
       pendingTag && !tags.some((tag) => tag.toLowerCase() === pendingLower)
         ? [...tags, canonicalPending]
@@ -213,13 +243,14 @@ export function AdminItemModal({
         : nextOrderByCategory[category];
 
     const nextItem: Item = {
-      id: initialItem?.id ?? createItemId(category, trimmedName),
+      id: itemIdRef.current,
       category,
       name: trimmedName,
       description: trimmedDesc,
       price: parsedPrice,
       images,
       tags: finalTags,
+      archived: initialItem?.archived ?? false,
       createdAt: initialItem?.createdAt ?? new Date().toISOString(),
       order: itemOrder,
     };
@@ -233,14 +264,24 @@ export function AdminItemModal({
       nextItem.availability = availability;
     }
 
+    setIsSaving(true);
     try {
-      onSave(nextItem);
+      await onSave(nextItem);
+      sessionUploadsRef.current.clear();
+
+      const removedUrls = Array.from(removedExistingRef.current);
+      if (removedUrls.length > 0) {
+        removedExistingRef.current.clear();
+        void deleteCatalogueImages(removedUrls).catch(() => {
+          // Best-effort storage cleanup after item update.
+        });
+      }
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Could not save item (storage quota may be full if using many large images).",
+        err instanceof Error ? err.message : "Could not save item.",
       );
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -248,14 +289,18 @@ export function AdminItemModal({
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
         aria-hidden="true"
-        onClick={onClose}
+        onClick={() => {
+          if (!isSaving && !isProcessingImages) handleCancel();
+        }}
         className="fixed inset-0 bg-[#302126]/50 backdrop-blur-[2px]"
       />
 
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label={isEditing ? `Edit ${initialItem.name}` : "Add catalogue item"}
+        aria-label={
+          isEditing ? `Edit ${initialItem.name}` : "Add catalogue item"
+        }
         className="relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-[#d6ad91]/50 bg-[#fff9f5] text-[#302126] shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-[#d6ad91]/40 px-6 py-5">
@@ -269,9 +314,10 @@ export function AdminItemModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCancel}
+            disabled={isSaving}
             aria-label="Close item form"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#302126] transition-colors hover:bg-[#f5e9e4]"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#302126] transition-colors hover:bg-[#f5e9e4] disabled:opacity-40"
           >
             <X className="h-5 w-5" strokeWidth={1.5} />
           </button>
@@ -449,7 +495,11 @@ export function AdminItemModal({
                   value={tagInput}
                   onChange={(e) => setTagInput(e.target.value)}
                   onKeyDown={handleTagKeyDown}
-                  placeholder={tags.length === 0 ? "Type a tag & press Enter..." : "Add tag..."}
+                  placeholder={
+                    tags.length === 0
+                      ? "Type a tag & press Enter..."
+                      : "Add tag..."
+                  }
                   className="min-w-[140px] flex-1 bg-transparent px-1.5 py-1 text-sm text-[#302126] placeholder:text-[#302126]/40 focus:outline-none"
                 />
               </div>
@@ -482,18 +532,18 @@ export function AdminItemModal({
                     Images ({images.length})
                   </p>
                   <p className="text-xs text-[#302126]/55">
-                    First image is used as the cover. Drag or use arrows to reorder.
+                    JPEG, PNG, or WebP up to 10 MB. Stored as WebP with thumbnails.
                   </p>
                 </div>
 
                 <label className="inline-flex cursor-pointer items-center gap-2 border border-[#762f40] bg-[#762f40] px-3.5 py-2 text-[10px] font-medium uppercase tracking-[0.16em] text-[#fff9f5] transition-colors hover:bg-[#a85d70] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#762f40]">
                   <ImagePlus className="h-3.5 w-3.5" />
-                  {isProcessingImages ? "Compressing..." : "Upload files"}
+                  {isProcessingImages ? "Uploading..." : "Upload files"}
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     multiple
-                    disabled={isProcessingImages}
+                    disabled={isProcessingImages || isSaving}
                     onChange={handleFileUpload}
                     className="sr-only"
                   />
@@ -531,7 +581,7 @@ export function AdminItemModal({
                 <ul className="mt-4 space-y-2.5">
                   {images.map((src, idx) => (
                     <li
-                      key={`${idx}-${src.slice(0, 32)}`}
+                      key={`${idx}-${src.slice(0, 48)}`}
                       draggable
                       onDragStart={() => setDragIndex(idx)}
                       onDragOver={(e) => e.preventDefault()}
@@ -556,7 +606,7 @@ export function AdminItemModal({
                       </span>
 
                       <img
-                        src={src}
+                        src={getThumbnailUrl(src)}
                         alt={`${name || "Item"} — image ${idx + 1}`}
                         loading="lazy"
                         className="h-14 w-12 shrink-0 bg-[#f5e9e4] object-cover"
@@ -579,7 +629,7 @@ export function AdminItemModal({
                           )}
                         </div>
                         <p className="mt-1 truncate text-[11px] text-[#302126]/55">
-                          {src.startsWith("data:") ? "Uploaded JPEG (compressed)" : src}
+                          {src}
                         </p>
                       </div>
 
@@ -604,7 +654,7 @@ export function AdminItemModal({
                         </button>
                         <button
                           type="button"
-                          onClick={() => removeImage(idx)}
+                          onClick={() => handleRemoveImage(idx)}
                           aria-label="Remove image"
                           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-red-700 hover:bg-red-50"
                         >
@@ -621,17 +671,22 @@ export function AdminItemModal({
           <div className="flex items-center justify-end gap-3 border-t border-[#d6ad91]/40 bg-[#f5e9e4]/40 px-6 py-4">
             <button
               type="button"
-              onClick={onClose}
-              className="h-11 border border-[#d6ad91] px-5 text-[10px] font-medium uppercase tracking-[0.16em] text-[#302126] transition-colors hover:bg-[#f5e9e4]"
+              onClick={handleCancel}
+              disabled={isSaving}
+              className="h-11 border border-[#d6ad91] px-5 text-[10px] font-medium uppercase tracking-[0.16em] text-[#302126] transition-colors hover:bg-[#f5e9e4] disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={isProcessingImages}
+              disabled={isProcessingImages || isSaving}
               className="h-11 bg-[#762f40] px-7 text-[10px] font-medium uppercase tracking-[0.18em] text-[#fff9f5] transition-colors hover:bg-[#a85d70] disabled:opacity-50"
             >
-              {isEditing ? "Save changes" : "Add to catalogue"}
+              {isSaving
+                ? "Saving..."
+                : isEditing
+                  ? "Save changes"
+                  : "Add to catalogue"}
             </button>
           </div>
         </form>
