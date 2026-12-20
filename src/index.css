@@ -1,0 +1,64 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Poppins:wght@400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 30 100% 98%;
+    --foreground: 345 20% 16%;
+    --muted: 20 45% 93%;
+    --muted-foreground: 345 12% 43%;
+    --border: 27 44% 70%;
+    --input: 27 44% 70%;
+    --primary: 345 43% 32%;
+    --primary-foreground: 30 100% 98%;
+    --secondary: 20 45% 93%;
+    --secondary-foreground: 345 20% 16%;
+    --accent: 27 44% 70%;
+    --accent-foreground: 345 43% 32%;
+    --ring: 345 43% 32%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: 'Poppins', sans-serif;
+    font-feature-settings: 'rlig' 1, 'calt' 1;
+  }
+
+  ::selection {
+    background: #d6ad91;
+    color: #302126;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #762F40;
+    outline-offset: 2px;
+  }
+
+  footer a:focus-visible,
+  footer button:focus-visible {
+    outline-color: #D6AD91;
+  }
+}
+
+@layer utilities {
+  .font-heading {
+    font-family: 'Cormorant Garamond', serif;
+    font-weight: 500;
+  }
+}
