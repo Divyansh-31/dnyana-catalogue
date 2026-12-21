@@ -68,8 +68,6 @@ export function HomePage(): JSX.Element {
               <span className="flex items-center gap-2">
                 <Star className="h-3.5 w-3.5 fill-[#d6ad91] text-[#d6ad91]" /> Salon · Makeup · Jewellery
               </span>
-              <span className="hidden h-4 w-px bg-[#d6ad91] sm:block" />
-              <span className="hidden sm:block">Pune Studio</span>
             </div>
           </div>
 

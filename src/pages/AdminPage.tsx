@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
+import logoImg from "../assets/logo.jpg";
 import { AdminItemModal } from "../components/AdminItemModal";
 import {
   addTag,
@@ -453,11 +454,13 @@ export function AdminPage(): JSX.Element {
       <header className="border-b border-[#d6ad91]/40 bg-[#fff9f5]/95">
         <div className="mx-auto flex h-20 max-w-[1280px] items-center justify-between px-6 lg:px-10">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full border border-[#d6ad91] font-heading text-xl italic text-[#762f40]">
-              D
-            </span>
+            <img
+              src={logoImg}
+              alt="Dnyana’s Studio & Academy"
+              className="h-11 w-11 rounded-full border border-[#d6ad91] object-cover"
+            />
             <span className="text-[11px] font-medium uppercase leading-[1.15] tracking-[0.18em] text-[#302126]">
-              Dnyana&apos;s
+              Dnyana&rsquo;s
               <br />
               Admin
             </span>

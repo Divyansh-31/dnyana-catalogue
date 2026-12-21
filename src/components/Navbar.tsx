@@ -1,6 +1,7 @@
 import { ArrowRight, Heart, Menu, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import logoImg from "../assets/logo.jpg";
 import { getItems, getLikes, pruneLikes, toggleLike } from "../lib/catalogue";
 import { getThumbnailUrl } from "../lib/image";
 import type { Category, Item } from "../types";
@@ -144,15 +145,17 @@ export function Navbar(): JSX.Element {
           <Link
             to="/"
             className="flex items-center gap-3"
-            aria-label="Dnyana's Catalogue home"
+            aria-label="Dnyana’s Studio & Academy home"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-full border border-[#d6ad91] font-heading text-xl italic text-[#762f40] lg:h-11 lg:w-11">
-              D
-            </span>
+            <img
+              src={logoImg}
+              alt="Dnyana’s Studio & Academy"
+              className="h-11 w-11 rounded-full border border-[#d6ad91] object-cover lg:h-12 lg:w-12"
+            />
             <span className="hidden text-[11px] font-medium uppercase leading-[1.15] tracking-[0.18em] text-[#302126] sm:block">
-              Dnyana&apos;s
+              Dnyana&rsquo;s
               <br />
-              Catalogue
+              Studio &amp; Academy
             </span>
           </Link>
 
